@@ -4,6 +4,7 @@ package carbonscheduler;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
@@ -23,6 +24,14 @@ public class ChartPanel extends JPanel {
     private static final Color PURPLE = new Color(112, 78, 190);
     private static final Color TEXT = new Color(48, 48, 65);
     private static final Color MUTED = new Color(117, 117, 132);
+    private static final Color GRID = new Color(225, 225, 232);
+    private static final Color DEFAULT_COLOR = new Color(130, 130, 145);
+    private static final Color CARBON_COLOR = new Color(35, 157, 112);
+
+    public ChartPanel() {
+        setOpaque(true);
+        setBackground(Color.WHITE);
+    }
 
     public void setResult(Simulator.Result result) {
         this.res = result;
@@ -31,14 +40,21 @@ public class ChartPanel extends JPanel {
 
     @Override
     protected void paintComponent(Graphics g0) {
+
         super.paintComponent(g0);
 
         Graphics2D g = (Graphics2D) g0.create();
 
         try {
+
             g.setRenderingHint(
                     RenderingHints.KEY_ANTIALIASING,
                     RenderingHints.VALUE_ANTIALIAS_ON
+            );
+
+            g.setRenderingHint(
+                    RenderingHints.KEY_TEXT_ANTIALIASING,
+                    RenderingHints.VALUE_TEXT_ANTIALIAS_ON
             );
 
             int w = getWidth();
@@ -48,57 +64,108 @@ public class ChartPanel extends JPanel {
             g.setFont(new Font("Segoe UI", Font.BOLD, 17));
 
             if (res == null) {
+
                 g.drawString("GRID CARBON INTENSITY", 22, 28);
 
                 g.setFont(new Font("Segoe UI", Font.PLAIN, 13));
                 g.setColor(MUTED);
 
                 g.drawString(
-                        "Run a simulation to see the carbon-intensity chart and emission comparison.",
-                        22, 52
+                        "Run a simulation to see carbon intensity and emission comparison.",
+                        22,
+                        52
                 );
 
                 return;
             }
 
             if (res.trace == null || res.trace.isEmpty()) {
-                g.setFont(new Font("Segoe UI", Font.BOLD, 16));
-                g.drawString(
+
+                drawMessage(
+                        g,
                         "No grid carbon-intensity data is available.",
-                        22, 30
+                        w,
+                        h
                 );
+
                 return;
             }
 
+            if (w < 250 || h < 170) {
+                return;
+            }
+
+            // -------------------------------------------------
+            // 1. Layout
+            // -------------------------------------------------
+
             int pad = 48;
             int titleY = 25;
-            int plotTop = 66;
-            int plotBottom = h - 42;
-            int chartWidth = (int) (w * 0.60);
-            int chartRight = chartWidth - 18;
+            int plotTop = 82;
+            int plotBottom = h - 48;
 
-            // Grid carbon intensity heading
+            boolean showComparison = w >= 620;
+
+            int plotRight;
+
+            if (showComparison) {
+                plotRight = (int) (w * 0.57) - 18;
+            } else {
+                plotRight = w - 28;
+            }
+
+            plotRight = Math.max(pad + 30, plotRight);
+
+            if (plotBottom <= plotTop + 20) {
+                return;
+            }
+
+            // -------------------------------------------------
+            // 2. Chart heading
+            // -------------------------------------------------
+
             g.setColor(PURPLE);
             g.setFont(new Font("Segoe UI", Font.BOLD, 17));
 
-            int hoursCount = res.trace.values().iterator().next().length;
+            g.drawString(
+                    "GRID CARBON INTENSITY",
+                    pad,
+                    titleY
+            );
 
-            g.drawString("GRID CARBON INTENSITY", pad, titleY);
+            int hoursCount = 0;
+
+            for (double[] values : res.trace.values()) {
+
+                if (values != null) {
+                    hoursCount = Math.max(hoursCount, values.length);
+                }
+            }
 
             g.setFont(new Font("Segoe UI", Font.PLAIN, 12));
             g.setColor(TEXT);
 
             g.drawString(
                     "(gCO2/kWh)  •  Next " + hoursCount + " hours",
-                    pad, titleY + 20
+                    pad,
+                    titleY + 20
             );
 
-            // Chart axes and scale
+            // -------------------------------------------------
+            // 3. Find chart maximum
+            // -------------------------------------------------
+
             double max = 0.0;
 
             for (double[] values : res.trace.values()) {
+
+                if (values == null) {
+                    continue;
+                }
+
                 for (double value : values) {
-                    if (Double.isFinite(value)) {
+
+                    if (Double.isFinite(value) && value >= 0) {
                         max = Math.max(max, value);
                     }
                 }
@@ -108,105 +175,337 @@ public class ChartPanel extends JPanel {
                 max = 1.0;
             }
 
-            g.setColor(new Color(225, 225, 232));
+            double chartMax = max * 1.10;
+
+            if (!Double.isFinite(chartMax)) {
+                chartMax = max;
+            }
+
+            // -------------------------------------------------
+            // 4. Draw axes and grid
+            // -------------------------------------------------
+
             g.setStroke(new BasicStroke(1f));
+            g.setColor(GRID);
 
-            g.drawLine(pad, plotBottom, chartRight, plotBottom);
-            g.drawLine(pad, plotTop, pad, plotBottom);
+            int chartHeight = plotBottom - plotTop;
 
-            g.setFont(new Font("Segoe UI", Font.PLAIN, 11));
-            g.setColor(MUTED);
+            for (int i = 0; i <= 4; i++) {
 
-            g.drawString(String.format("%.0f", max), 8, plotTop + 5);
-            g.drawString("0", 28, plotBottom + 4);
+                int y = plotBottom - i * chartHeight / 4;
+
+                g.drawLine(pad, y, plotRight, y);
+
+                double labelValue = chartMax * i / 4.0;
+
+                g.setFont(new Font("Segoe UI", Font.PLAIN, 10));
+                g.setColor(MUTED);
+
+                g.drawString(
+                        String.format("%.0f", labelValue),
+                        8,
+                        y + 4
+                );
+
+                g.setColor(GRID);
+            }
+
+            g.setColor(TEXT);
+
+            g.drawLine(
+                    pad,
+                    plotTop,
+                    pad,
+                    plotBottom
+            );
+
+            // -------------------------------------------------
+            // 5. Draw forecast lines
+            // -------------------------------------------------
 
             int zoneIndex = 0;
 
-            for (Map.Entry<String, double[]> entry : res.trace.entrySet()) {
+            for (Map.Entry<String, double[]> entry
+                    : res.trace.entrySet()) {
 
                 double[] values = entry.getValue();
 
                 if (values == null || values.length < 2) {
+                    zoneIndex++;
                     continue;
                 }
 
-                g.setColor(COLORS[zoneIndex % COLORS.length]);
-                g.setStroke(new BasicStroke(2.5f));
+                Color zoneColor =
+                        COLORS[zoneIndex % COLORS.length];
+
+                g.setColor(zoneColor);
+                g.setStroke(new BasicStroke(
+                        2.5f,
+                        BasicStroke.CAP_ROUND,
+                        BasicStroke.JOIN_ROUND
+                ));
 
                 for (int i = 1; i < values.length; i++) {
 
-                    if (!Double.isFinite(values[i - 1])
-                            || !Double.isFinite(values[i])) {
+                    double previous = values[i - 1];
+                    double current = values[i];
+
+                    if (!Double.isFinite(previous)
+                            || !Double.isFinite(current)
+                            || previous < 0
+                            || current < 0) {
                         continue;
                     }
 
-                    int x1 = pad + (i - 1) * (chartRight - pad)
-                            / (values.length - 1);
+                    int x1 = pad + (int) (
+                            (long) (i - 1) * (plotRight - pad)
+                            / (values.length - 1)
+                    );
 
-                    int x2 = pad + i * (chartRight - pad)
-                            / (values.length - 1);
+                    int x2 = pad + (int) (
+                            (long) i * (plotRight - pad)
+                            / (values.length - 1)
+                    );
 
-                    int y1 = plotBottom - (int) (values[i - 1] / max
-                            * (plotBottom - plotTop));
+                    int y1 = valueToY(
+                            previous,
+                            chartMax,
+                            plotTop,
+                            plotBottom
+                    );
 
-                    int y2 = plotBottom - (int) (values[i] / max
-                            * (plotBottom - plotTop));
+                    int y2 = valueToY(
+                            current,
+                            chartMax,
+                            plotTop,
+                            plotBottom
+                    );
 
                     g.drawLine(x1, y1, x2, y2);
                 }
 
-                g.setFont(new Font("Segoe UI", Font.BOLD, 12));
+                zoneIndex++;
+            }
+
+            // -------------------------------------------------
+            // 6. Draw zone legend
+            // -------------------------------------------------
+
+            int legendX = pad;
+            int legendY = plotBottom + 30;
+
+            zoneIndex = 0;
+
+            g.setFont(new Font("Segoe UI", Font.BOLD, 11));
+
+            FontMetrics metrics = g.getFontMetrics();
+
+            for (String zone : res.trace.keySet()) {
+
+                Color zoneColor =
+                        COLORS[zoneIndex % COLORS.length];
+
+                g.setColor(zoneColor);
+
+                g.fillOval(
+                        legendX,
+                        legendY - 8,
+                        8,
+                        8
+                );
+
+                g.setColor(TEXT);
+
+                String label = zone;
+
+                int availableWidth = Math.max(
+                        35,
+                        plotRight - legendX - 16
+                );
+
+                label = shorten(
+                        label,
+                        metrics,
+                        availableWidth
+                );
 
                 g.drawString(
-                        entry.getKey(),
-                        pad + 12,
-                        plotTop + 16 + zoneIndex * 17
+                        label,
+                        legendX + 13,
+                        legendY
                 );
+
+                legendX += 18 + metrics.stringWidth(label) + 18;
+
+                if (legendX > plotRight - 35) {
+                    break;
+                }
 
                 zoneIndex++;
             }
 
-            // Total emissions comparison heading and bars
-            int barAreaX = chartWidth + 18;
-            int barAreaWidth = Math.max(220, w - barAreaX - 25);
-            int barBase = plotBottom;
-            int barTop = plotTop + 22;
+            // -------------------------------------------------
+            // 7. Emission comparison
+            // -------------------------------------------------
 
-            g.setColor(PURPLE);
-            g.setFont(new Font("Segoe UI", Font.BOLD, 17));
+            if (showComparison) {
 
-            g.drawString("TOTAL EMISSION", barAreaX, titleY);
-            g.drawString("COMPARISON", barAreaX, titleY + 20);
-
-            double defaultValue = Math.max(0.0, res.totalDefault);
-            double carbonValue = Math.max(0.0, res.totalCarbon);
-
-            double highest = Math.max(defaultValue, carbonValue);
-
-            if (highest <= 0.0) {
-                highest = 1.0;
+                drawEmissionComparison(
+                        g,
+                        w,
+                        plotTop,
+                        plotBottom
+                );
             }
 
-            int barWidth = Math.min(
-                    70,
-                    Math.max(48, barAreaWidth / 4)
+        } finally {
+            g.dispose();
+        }
+    }
+
+    private int valueToY(
+            double value,
+            double maximum,
+            int plotTop,
+            int plotBottom) {
+
+        double ratio = value / maximum;
+
+        ratio = Math.max(0.0, Math.min(1.0, ratio));
+
+        return plotBottom - (int) Math.round(
+                ratio * (plotBottom - plotTop)
+        );
+    }
+
+    /**
+     * Draws the total-emissions comparison.
+     * Reduction percentage and bar values are kept
+     * in a separate area above the bars.
+     */
+    private void drawEmissionComparison(
+            Graphics2D g,
+            int width,
+            int plotTop,
+            int plotBottom) {
+
+        int barAreaX = (int) (width * 0.57) + 5;
+        int barAreaWidth = width - barAreaX - 20;
+
+        if (barAreaWidth < 170) {
+            return;
+        }
+
+        // Heading
+        g.setColor(PURPLE);
+        g.setFont(new Font("Segoe UI", Font.BOLD, 17));
+
+        g.drawString(
+                "TOTAL EMISSION",
+                barAreaX,
+                25
+        );
+
+        g.drawString(
+                "COMPARISON",
+                barAreaX,
+                45
+        );
+
+        double defaultValue = res.totalDefault;
+        double carbonValue = res.totalCarbon;
+
+        boolean validComparison =
+                Double.isFinite(defaultValue)
+                && Double.isFinite(carbonValue)
+                && defaultValue >= 0
+                && carbonValue >= 0;
+
+        if (!validComparison) {
+
+            g.setColor(MUTED);
+            g.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+
+            g.drawString(
+                    "Reliable comparison unavailable.",
+                    barAreaX,
+                    plotTop + 35
             );
 
-            int gap = 24;
-            int firstX = barAreaX + 10;
-            int secondX = firstX + barWidth + gap;
-
-            int availableHeight = Math.max(60, barBase - barTop);
-
-            int defaultHeight = (int) (
-                    defaultValue / highest * availableHeight
+            g.drawString(
+                    "Check forecast data and warnings.",
+                    barAreaX,
+                    plotTop + 55
             );
 
-            int carbonHeight = (int) (
-                    carbonValue / highest * availableHeight
-            );
+            return;
+        }
 
-            g.setColor(new Color(130, 130, 145));
+        double highest = Math.max(
+                defaultValue,
+                carbonValue
+        );
+
+        if (highest <= 0) {
+            highest = 1.0;
+        }
+
+        int barBase = plotBottom - 5;
+
+        // Extra space reserved above bars for text.
+        int barTop = plotTop + 70;
+
+        int availableHeight = Math.max(
+                40,
+                barBase - barTop
+        );
+
+        int barWidth = Math.min(
+                65,
+                Math.max(40, barAreaWidth / 5)
+        );
+
+        int gap = 22;
+
+        int firstX = barAreaX + 8;
+        int secondX = firstX + barWidth + gap;
+
+        int defaultHeight = (int) Math.round(
+                defaultValue / highest * availableHeight
+        );
+
+        int carbonHeight = (int) Math.round(
+                carbonValue / highest * availableHeight
+        );
+
+        // -------------------------------------------------
+        // Reduction percentage - separate top area
+        // -------------------------------------------------
+
+        double reduction = res.reductionPct();
+
+        if (Double.isFinite(reduction)) {
+
+            g.setColor(PURPLE);
+            g.setFont(new Font("Segoe UI", Font.BOLD, 12));
+
+            g.drawString(
+                    String.format(
+                            "Reduction: %.1f%%",
+                            reduction
+                    ),
+                    barAreaX + 8,
+                    plotTop + 20
+            );
+        }
+
+        // -------------------------------------------------
+        // Round-Robin baseline bar
+        // -------------------------------------------------
+
+        g.setColor(DEFAULT_COLOR);
+
+        if (defaultHeight > 0) {
 
             g.fillRoundRect(
                     firstX,
@@ -216,8 +515,15 @@ public class ChartPanel extends JPanel {
                     10,
                     10
             );
+        }
 
-            g.setColor(new Color(35, 157, 112));
+        // -------------------------------------------------
+        // Carbon-aware bar
+        // -------------------------------------------------
+
+        g.setColor(CARBON_COLOR);
+
+        if (carbonHeight > 0) {
 
             g.fillRoundRect(
                     secondX,
@@ -227,34 +533,112 @@ public class ChartPanel extends JPanel {
                     10,
                     10
             );
-
-            g.setFont(new Font("Segoe UI", Font.BOLD, 12));
-            g.setColor(TEXT);
-
-            g.drawString(
-                    String.format("%.1f", defaultValue),
-                    firstX - 2,
-                    Math.max(barTop + 12, barBase - defaultHeight - 7)
-            );
-
-            g.drawString(
-                    String.format("%.1f", carbonValue),
-                    secondX - 2,
-                    Math.max(barTop + 12, barBase - carbonHeight - 7)
-            );
-
-            g.setFont(new Font("Segoe UI", Font.BOLD, 11));
-
-            g.drawString("Round-Robin", firstX - 8, barBase + 17);
-            g.drawString("Carbon-aware", secondX - 10, barBase + 17);
-
-            g.setFont(new Font("Segoe UI", Font.PLAIN, 11));
-            g.setColor(MUTED);
-
-            g.drawString("gCO2", barAreaX + 10, barBase + 34);
-
-        } finally {
-            g.dispose();
         }
+
+        // -------------------------------------------------
+        // Values above bars
+        // -------------------------------------------------
+
+        g.setColor(TEXT);
+        g.setFont(new Font("Segoe UI", Font.BOLD, 11));
+
+        int defaultLabelY = Math.max(
+                plotTop + 48,
+                barBase - defaultHeight - 7
+        );
+
+        int carbonLabelY = Math.max(
+                plotTop + 48,
+                barBase - carbonHeight - 7
+        );
+
+        g.drawString(
+                String.format("%.1f", defaultValue),
+                firstX,
+                defaultLabelY
+        );
+
+        g.drawString(
+                String.format("%.1f", carbonValue),
+                secondX,
+                carbonLabelY
+        );
+
+        // -------------------------------------------------
+        // Bar labels
+        // -------------------------------------------------
+
+        g.setFont(new Font("Segoe UI", Font.BOLD, 10));
+
+        g.drawString(
+                "Round-Robin",
+                firstX - 5,
+                barBase + 17
+        );
+
+        g.drawString(
+                "Carbon-aware",
+                secondX - 7,
+                barBase + 32
+        );
+
+        g.setFont(new Font("Segoe UI", Font.PLAIN, 11));
+        g.setColor(MUTED);
+
+        g.drawString(
+                "gCO2",
+                barAreaX + 8,
+                barBase + 48
+        );
+    }
+
+    private String shorten(
+            String text,
+            FontMetrics metrics,
+            int maxWidth) {
+
+        if (metrics.stringWidth(text) <= maxWidth) {
+            return text;
+        }
+
+        String shortened = text;
+
+        while (!shortened.isEmpty()
+                && metrics.stringWidth(shortened + "...") > maxWidth) {
+
+            shortened = shortened.substring(
+                    0,
+                    shortened.length() - 1
+            );
+        }
+
+        return shortened.isEmpty()
+                ? "..."
+                : shortened + "...";
+    }
+
+    private void drawMessage(
+            Graphics2D g,
+            String message,
+            int width,
+            int height) {
+
+        g.setColor(TEXT);
+        g.setFont(new Font("Segoe UI", Font.BOLD, 15));
+
+        FontMetrics metrics = g.getFontMetrics();
+
+        int x = Math.max(
+                15,
+                (width - metrics.stringWidth(message)) / 2
+        );
+
+        int y = Math.max(
+                30,
+                height / 2
+        );
+
+        g.drawString(message, x, y);
     }
 }
+

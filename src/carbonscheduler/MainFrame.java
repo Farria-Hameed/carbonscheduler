@@ -40,10 +40,8 @@ import javax.swing.table.JTableHeader;
 
 public class MainFrame extends JFrame {
 
-    // Colour palette
     private static final Color BACKGROUND =
             new Color(255, 235, 220);
-
     private static final Color CARD = Color.WHITE;
     private static final Color PURPLE = new Color(112, 78, 190);
     private static final Color PURPLE_DARK = new Color(88, 57, 158);
@@ -71,7 +69,7 @@ public class MainFrame extends JFrame {
     private final JLabel passLabel = new JLabel("Password:");
     private final JPasswordField pass = new JPasswordField(12);
 
-    private final JTextField zones = new JTextField("DE,FR,PL", 18);
+    private final JTextField zones = new JTextField("PK", 18);
 
     private final JSpinner hours =
             new JSpinner(new SpinnerNumberModel(24, 12, 72, 6));
@@ -172,7 +170,6 @@ public class MainFrame extends JFrame {
 
         updateFields();
 
-        // Chart
         chart.setPreferredSize(new Dimension(1300, 300));
         chart.setBackground(CARD);
         chart.setBorder(
@@ -182,7 +179,6 @@ public class MainFrame extends JFrame {
                 )
         );
 
-        // Results table
         JTable table = new JTable(model) {
             @Override
             public String getToolTipText(MouseEvent event) {
@@ -217,7 +213,6 @@ public class MainFrame extends JFrame {
         tableScroll.getHorizontalScrollBar().setUnitIncrement(18);
         tableScroll.getVerticalScrollBar().setUnitIncrement(18);
 
-        // Chart and table
         JSplitPane split = new JSplitPane(
                 JSplitPane.VERTICAL_SPLIT,
                 chart,
@@ -232,7 +227,6 @@ public class MainFrame extends JFrame {
 
         mainPanel.add(split, BorderLayout.CENTER);
 
-        // Total carbon emission section
         JPanel footer = new JPanel(new BorderLayout());
         footer.setBackground(CARD);
         footer.setBorder(
@@ -262,13 +256,10 @@ public class MainFrame extends JFrame {
         footerContent.add(summary);
 
         footer.add(footerContent, BorderLayout.CENTER);
-
         mainPanel.add(footer, BorderLayout.SOUTH);
 
-        // Main content size
         mainPanel.setPreferredSize(new Dimension(1400, 1000));
 
-        // Main horizontal and vertical scrolling
         JScrollPane mainScroll = new JScrollPane(
                 mainPanel,
                 ScrollPaneConstants.VERTICAL_SCROLLBAR_ALWAYS,
@@ -541,8 +532,6 @@ public class MainFrame extends JFrame {
         table.setSelectionForeground(TEXT);
         table.setFillsViewportHeight(true);
         table.setAutoCreateRowSorter(true);
-
-        // Allow horizontal scrolling instead of shrinking columns
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
 
         JTableHeader header = table.getTableHeader();
@@ -596,7 +585,6 @@ public class MainFrame extends JFrame {
                     .setCellRenderer(renderer);
         }
 
-        // Compact column sizes
         int[] columnWidths = {
             70, 90, 85, 85, 155, 145,
             165, 90, 165, 90, 400
@@ -608,7 +596,6 @@ public class MainFrame extends JFrame {
                     .setPreferredWidth(columnWidths[i]);
         }
 
-        // Reason column with wrapped text
         table.getColumnModel()
                 .getColumn(10)
                 .setCellRenderer(new DefaultTableCellRenderer() {
@@ -700,7 +687,7 @@ public class MainFrame extends JFrame {
 
         if (selected == 1) {
 
-            zones.setText("DE,FR,PL");
+            zones.setText("PK");
 
             String environmentToken =
                     System.getenv("ELECTRICITYMAPS_TOKEN");
@@ -715,6 +702,10 @@ public class MainFrame extends JFrame {
         } else if (selected == 2) {
 
             zones.setText("CAISO_NORTH");
+
+        } else {
+
+            zones.setText("PK");
         }
 
         updateControlAppearance();

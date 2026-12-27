@@ -17,7 +17,7 @@ public class ElectricityMapsProvider implements CarbonProvider {
     /**
      * Creates an Electricity Maps provider.
      *
-     * Example base URL:
+     * Example:
      * https://api.electricitymaps.com/v3
      */
     public ElectricityMapsProvider(
@@ -45,9 +45,19 @@ public class ElectricityMapsProvider implements CarbonProvider {
             );
         }
 
-        if (!normalized.startsWith("https://")) {
+        if (!normalized.regionMatches(
+                true, 0, "https://", 0, 8)) {
+
             throw new IllegalArgumentException(
                     "Electricity Maps API must use HTTPS."
+            );
+        }
+
+        if (normalized.length() <= 8
+                || normalized.substring(8).isBlank()) {
+
+            throw new IllegalArgumentException(
+                    "Electricity Maps base URL is invalid."
             );
         }
 
@@ -62,14 +72,18 @@ public class ElectricityMapsProvider implements CarbonProvider {
 
     /**
      * Retrieves the latest carbon intensity for a zone.
+     *
+     * Unit: gCO2/kWh.
      */
     public double current(String zone) throws Exception {
 
         validateZone(zone);
 
+        String cleanZone = zone.trim();
+
         String url = baseUrl
                 + "/carbon-intensity/latest?zone="
-                + HttpUtil.enc(zone.trim());
+                + HttpUtil.enc(cleanZone);
 
         String json = HttpUtil.get(
                 url,
@@ -94,10 +108,12 @@ public class ElectricityMapsProvider implements CarbonProvider {
     }
 
     /**
-     * Retrieves and converts a carbon-intensity forecast
-     * into hourly values.
+     * Retrieves the carbon-intensity forecast
+     * and converts it into hourly values.
      *
-     * Missing hourly forecast values remain NaN.
+     * Missing hourly values remain NaN.
+     *
+     * Unit: gCO2/kWh.
      */
     @Override
     public double[] hourlyForecast(
@@ -112,9 +128,11 @@ public class ElectricityMapsProvider implements CarbonProvider {
             );
         }
 
+        String cleanZone = zone.trim();
+
         String url = baseUrl
                 + "/carbon-intensity/forecast?zone="
-                + HttpUtil.enc(zone.trim());
+                + HttpUtil.enc(cleanZone);
 
         String json = HttpUtil.get(
                 url,
@@ -130,7 +148,7 @@ public class ElectricityMapsProvider implements CarbonProvider {
         if (points.isEmpty()) {
             throw new RuntimeException(
                     "Electricity Maps returned no usable forecast "
-                    + "points for zone: " + zone
+                    + "points for zone: " + cleanZone
             );
         }
 
@@ -141,14 +159,14 @@ public class ElectricityMapsProvider implements CarbonProvider {
 
         for (int i = 0; i < forecast.length; i++) {
 
-            if (Double.isFinite(forecast[i])
-                    && forecast[i] < 0) {
+            double intensity = forecast[i];
 
-                throw new RuntimeException(
-                        "Electricity Maps returned negative "
-                        + "carbon intensity at forecast hour " + i
-                );
+            // NaN represents a missing forecast hour.
+            if (Double.isNaN(intensity)) {
+                continue;
             }
+
+            validateIntensityAtHour(intensity, i);
         }
 
         return forecast;
@@ -175,6 +193,22 @@ public class ElectricityMapsProvider implements CarbonProvider {
             throw new RuntimeException(
                     "Electricity Maps returned an invalid "
                     + "carbon intensity value."
+            );
+        }
+    }
+
+    /**
+     * Validates a forecast value and reports its hour.
+     */
+    private void validateIntensityAtHour(
+            double intensity,
+            int hour) {
+
+        if (!Double.isFinite(intensity) || intensity < 0) {
+            throw new RuntimeException(
+                    "Electricity Maps returned an invalid "
+                    + "carbon intensity at forecast hour "
+                    + hour + "."
             );
         }
     }

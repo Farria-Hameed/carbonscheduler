@@ -1,6 +1,8 @@
 
 package carbonscheduler;
 
+import java.util.Objects;
+
 public class Model {
 
     public record SimNode(String name, String zone, double powerFactor) {
@@ -69,7 +71,8 @@ public class Model {
     }
 
     public record Candidate(String node, int start,
-                            double emissions) implements Comparable<Candidate> {
+                            double emissions)
+            implements Comparable<Candidate> {
 
         public Candidate {
             if (node == null || node.isBlank()) {
@@ -93,7 +96,16 @@ public class Model {
 
         @Override
         public int compareTo(Candidate other) {
-            int result = Double.compare(emissions, other.emissions);
+
+            Objects.requireNonNull(
+                    other,
+                    "Candidate to compare cannot be null."
+            );
+
+            int result = Double.compare(
+                    emissions,
+                    other.emissions
+            );
 
             if (result != 0) {
                 return result;

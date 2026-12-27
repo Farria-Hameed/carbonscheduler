@@ -12,18 +12,12 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
-/**
- * Shared HTTP and forecast-processing utilities.
- *
- * No external JSON library is required.
- */
-public class HttpUtil {
+public final class HttpUtil {
 
     private static final HttpClient CLIENT =
             HttpClient.newBuilder()
@@ -35,14 +29,13 @@ public class HttpUtil {
             Duration.ofSeconds(20);
 
     private HttpUtil() {
-        // Utility class: prevent object creation.
+        // Utility class.
     }
 
-    /**
-     * Sends an HTTP GET request.
-     *
-     * Accepts successful HTTP 2xx responses.
-     */
+    // ---------------------------------------------------------
+    // HTTP GET
+    // ---------------------------------------------------------
+
     public static String get(
             String url,
             Map<String, String> headers) throws Exception {
@@ -78,10 +71,10 @@ public class HttpUtil {
         HttpRequest.Builder builder =
                 HttpRequest.newBuilder(uri)
                         .timeout(REQUEST_TIMEOUT)
+                        .header("Accept", "application/json")
                         .GET();
 
         if (headers != null) {
-
             for (Map.Entry<String, String> entry
                     : headers.entrySet()) {
 
@@ -104,7 +97,6 @@ public class HttpUtil {
         HttpResponse<String> response;
 
         try {
-
             response = CLIENT.send(
                     builder.build(),
                     HttpResponse.BodyHandlers.ofString(
@@ -113,7 +105,6 @@ public class HttpUtil {
             );
 
         } catch (InterruptedException ex) {
-
             Thread.currentThread().interrupt();
 
             throw new Exception(
@@ -124,7 +115,6 @@ public class HttpUtil {
         int status = response.statusCode();
 
         if (status < 200 || status >= 300) {
-
             throw new RuntimeException(
                     "HTTP request failed with status code "
                     + status + "."
@@ -134,9 +124,10 @@ public class HttpUtil {
         return response.body();
     }
 
-    /**
-     * URL-encodes a string using UTF-8.
-     */
+    // ---------------------------------------------------------
+    // URL ENCODING
+    // ---------------------------------------------------------
+
     public static String enc(String value) {
 
         if (value == null) {
@@ -151,19 +142,26 @@ public class HttpUtil {
         );
     }
 
+    // ---------------------------------------------------------
+    // JSON POINT EXTRACTION
+    // ---------------------------------------------------------
+
     /**
-     * Extracts timestamp and numeric-value pairs from flat JSON objects.
+     * Extracts timestamp and numeric-value pairs from JSON.
+     *
+     * Supports nested JSON objects and arrays.
      *
      * Each returned Object[] contains:
      * [0] Instant
      * [1] Double
-     *
-     * This lightweight parser supports flat objects only.
      */
     public static List<Object[]> extractPoints(
             String json,
             String timeKey,
             String valueKey) {
+
+        validateKey(timeKey);
+        validateKey(valueKey);
 
         List<Object[]> result = new ArrayList<>();
 
@@ -171,145 +169,178 @@ public class HttpUtil {
             return result;
         }
 
-        validateKey(timeKey);
-        validateKey(valueKey);
+        Object root = parseJson(json);
 
-        Pattern objectPattern =
-                Pattern.compile("\\{[^{}]*\\}");
-
-        Pattern timePattern = Pattern.compile(
-                "\"" + Pattern.quote(timeKey)
-                + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\""
+        collectPoints(
+                root,
+                timeKey,
+                valueKey,
+                result
         );
-
-        Pattern valuePattern = Pattern.compile(
-                "\"" + Pattern.quote(valueKey)
-                + "\"\\s*:\\s*(-?(?:[0-9]+(?:\\.[0-9]*)?"
-                + "|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
-        );
-
-        Matcher objects = objectPattern.matcher(json);
-
-        while (objects.find()) {
-
-            String object = objects.group();
-
-            Matcher timeMatcher =
-                    timePattern.matcher(object);
-
-            Matcher valueMatcher =
-                    valuePattern.matcher(object);
-
-            if (!timeMatcher.find()
-                    || !valueMatcher.find()) {
-                continue;
-            }
-
-            try {
-
-                String timestamp =
-                        unescapeJsonString(timeMatcher.group(1));
-
-                Instant instant =
-                        OffsetDateTime.parse(timestamp).toInstant();
-
-                double value =
-                        Double.parseDouble(valueMatcher.group(1));
-
-                if (!Double.isFinite(value)) {
-                    continue;
-                }
-
-                result.add(new Object[]{
-                    instant,
-                    value
-                });
-
-            } catch (RuntimeException ex) {
-                // Ignore malformed forecast objects.
-            }
-        }
 
         return result;
     }
 
-    /**
-     * Extracts a JSON string value.
-     */
+    private static void collectPoints(
+            Object value,
+            String timeKey,
+            String valueKey,
+            List<Object[]> result) {
+
+        if (value instanceof Map<?, ?>) {
+
+            Map<?, ?> object = (Map<?, ?>) value;
+
+            Object timestampValue = object.get(timeKey);
+            Object numericValue = object.get(valueKey);
+
+            if (timestampValue instanceof String
+                    && numericValue instanceof Number) {
+
+                try {
+                    Instant instant = OffsetDateTime.parse(
+                            (String) timestampValue
+                    ).toInstant();
+
+                    double number =
+                            ((Number) numericValue).doubleValue();
+
+                    if (Double.isFinite(number)) {
+                        result.add(new Object[]{
+                            instant,
+                            number
+                        });
+                    }
+
+                } catch (RuntimeException ex) {
+                    // Ignore an invalid forecast point.
+                }
+            }
+
+            for (Object child : object.values()) {
+                collectPoints(
+                        child,
+                        timeKey,
+                        valueKey,
+                        result
+                );
+            }
+
+        } else if (value instanceof List<?>) {
+
+            for (Object child : (List<?>) value) {
+                collectPoints(
+                        child,
+                        timeKey,
+                        valueKey,
+                        result
+                );
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // JSON STRING EXTRACTION
+    // ---------------------------------------------------------
+
     public static String extractString(
             String json,
             String key) {
 
+        validateKey(key);
+
         if (json == null || json.isBlank()) {
             return null;
         }
 
-        validateKey(key);
+        Object root = parseJson(json);
+        Object value = findValue(root, key);
 
-        Pattern pattern = Pattern.compile(
-                "\"" + Pattern.quote(key)
-                + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\""
-        );
-
-        Matcher matcher = pattern.matcher(json);
-
-        if (!matcher.find()) {
-            return null;
-        }
-
-        try {
-            return unescapeJsonString(matcher.group(1));
-        } catch (RuntimeException ex) {
-            return null;
-        }
+        return value instanceof String
+                ? (String) value
+                : null;
     }
 
-    /**
-     * Extracts a JSON numeric value.
-     */
+    // ---------------------------------------------------------
+    // JSON NUMBER EXTRACTION
+    // ---------------------------------------------------------
+
     public static Double extractNumber(
             String json,
             String key) {
 
+        validateKey(key);
+
         if (json == null || json.isBlank()) {
             return null;
         }
 
-        validateKey(key);
+        Object root = parseJson(json);
+        Object value = findValue(root, key);
 
-        Pattern pattern = Pattern.compile(
-                "\"" + Pattern.quote(key)
-                + "\"\\s*:\\s*(-?(?:[0-9]+(?:\\.[0-9]*)?"
-                + "|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
-        );
-
-        Matcher matcher = pattern.matcher(json);
-
-        if (!matcher.find()) {
+        if (!(value instanceof Number)) {
             return null;
         }
 
-        try {
+        double number = ((Number) value).doubleValue();
 
-            double value =
-                    Double.parseDouble(matcher.group(1));
-
-            return Double.isFinite(value)
-                    ? value
-                    : null;
-
-        } catch (NumberFormatException ex) {
-            return null;
-        }
+        return Double.isFinite(number)
+                ? number
+                : null;
     }
+
+    /**
+     * Searches nested objects and arrays for the first matching key.
+     */
+    private static Object findValue(
+            Object value,
+            String key) {
+
+        if (value instanceof Map<?, ?>) {
+
+            Map<?, ?> object = (Map<?, ?>) value;
+
+            if (object.containsKey(key)) {
+                return object.get(key);
+            }
+
+            for (Object child : object.values()) {
+
+                Object result = findValue(child, key);
+
+                if (result != Missing.VALUE) {
+                    return result;
+                }
+            }
+
+        } else if (value instanceof List<?>) {
+
+            for (Object child : (List<?>) value) {
+
+                Object result = findValue(child, key);
+
+                if (result != Missing.VALUE) {
+                    return result;
+                }
+            }
+        }
+
+        return Missing.VALUE;
+    }
+
+    private enum Missing {
+        VALUE
+    }
+
+    // ---------------------------------------------------------
+    // HOURLY FORECAST CONVERSION
+    // ---------------------------------------------------------
 
     /**
      * Converts timestamped forecast points into hourly averages.
      *
      * Hour zero begins at the current UTC hour.
-     *
-     * Missing hours remain NaN. No forecast values are invented
-     * by forward-filling or backward-filling.
+     * Missing hours remain NaN.
      */
     public static double[] toHourly(
             List<Object[]> points,
@@ -335,14 +366,17 @@ public class HttpUtil {
 
         for (Object[] point : points) {
 
-            if (point == null || point.length < 2
+            if (point == null
+                    || point.length < 2
                     || !(point[0] instanceof Instant)
-                    || !(point[1] instanceof Double)) {
+                    || !(point[1] instanceof Number)) {
                 continue;
             }
 
             Instant timestamp = (Instant) point[0];
-            double value = (Double) point[1];
+
+            double value =
+                    ((Number) point[1]).doubleValue();
 
             if (!Double.isFinite(value) || value < 0) {
                 continue;
@@ -351,7 +385,6 @@ public class HttpUtil {
             long difference;
 
             try {
-
                 difference = Duration.between(
                         start,
                         timestamp
@@ -380,11 +413,19 @@ public class HttpUtil {
                 );
             }
 
+            if (counts[bucket] == Integer.MAX_VALUE) {
+                throw new IllegalArgumentException(
+                        "Too many forecast points in one hour."
+                );
+            }
+
             sums[bucket] = newSum;
             counts[bucket]++;
         }
 
         double[] result = new double[hours];
+
+        boolean hasUsableValue = false;
 
         for (int i = 0; i < hours; i++) {
 
@@ -392,19 +433,12 @@ public class HttpUtil {
 
                 result[i] = sums[i] / counts[i];
 
+                if (Double.isFinite(result[i])) {
+                    hasUsableValue = true;
+                }
+
             } else {
-
                 result[i] = Double.NaN;
-            }
-        }
-
-        boolean hasUsableValue = false;
-
-        for (double value : result) {
-
-            if (Double.isFinite(value)) {
-                hasUsableValue = true;
-                break;
             }
         }
 
@@ -418,9 +452,10 @@ public class HttpUtil {
         return result;
     }
 
-    /**
-     * Validates JSON property names.
-     */
+    // ---------------------------------------------------------
+    // JSON VALIDATION
+    // ---------------------------------------------------------
+
     private static void validateKey(String key) {
 
         if (key == null || key.isBlank()) {
@@ -430,97 +465,365 @@ public class HttpUtil {
         }
     }
 
-    /**
-     * Decodes common JSON string escape sequences.
-     */
-    private static String unescapeJsonString(String value) {
+    private static Object parseJson(String json) {
 
-        Objects.requireNonNull(value);
+        JsonParser parser = new JsonParser(json);
 
-        StringBuilder result = new StringBuilder();
+        return parser.parse();
+    }
 
-        for (int i = 0; i < value.length(); i++) {
+    // ---------------------------------------------------------
+    // LIGHTWEIGHT JSON PARSER
+    // ---------------------------------------------------------
 
-            char current = value.charAt(i);
+    private static final class JsonParser {
 
-            if (current != '\\') {
-                result.append(current);
-                continue;
+        private final String input;
+        private int position;
+
+        JsonParser(String input) {
+            this.input = Objects.requireNonNull(input);
+        }
+
+        Object parse() {
+
+            skipWhitespace();
+
+            Object result = parseValue();
+
+            skipWhitespace();
+
+            if (position != input.length()) {
+                throw error("Unexpected characters after JSON value.");
             }
 
-            if (++i >= value.length()) {
-                throw new IllegalArgumentException(
-                        "Invalid JSON escape sequence."
-                );
+            return result;
+        }
+
+        private Object parseValue() {
+
+            skipWhitespace();
+
+            if (position >= input.length()) {
+                throw error("Unexpected end of JSON.");
             }
 
-            char escaped = value.charAt(i);
+            char current = input.charAt(position);
 
-            switch (escaped) {
+            switch (current) {
+
+                case '{':
+                    return parseObject();
+
+                case '[':
+                    return parseArray();
 
                 case '"':
-                    result.append('"');
-                    break;
-
-                case '\\':
-                    result.append('\\');
-                    break;
-
-                case '/':
-                    result.append('/');
-                    break;
-
-                case 'b':
-                    result.append('\b');
-                    break;
-
-                case 'f':
-                    result.append('\f');
-                    break;
-
-                case 'n':
-                    result.append('\n');
-                    break;
-
-                case 'r':
-                    result.append('\r');
-                    break;
+                    return parseString();
 
                 case 't':
-                    result.append('\t');
-                    break;
+                    readLiteral("true");
+                    return Boolean.TRUE;
 
-                case 'u':
+                case 'f':
+                    readLiteral("false");
+                    return Boolean.FALSE;
 
-                    if (i + 4 >= value.length()) {
-                        throw new IllegalArgumentException(
-                                "Invalid Unicode escape sequence."
-                        );
-                    }
-
-                    String hex = value.substring(i + 1, i + 5);
-
-                    try {
-                        result.append(
-                                (char) Integer.parseInt(hex, 16)
-                        );
-                    } catch (NumberFormatException ex) {
-                        throw new IllegalArgumentException(
-                                "Invalid Unicode escape sequence.", ex
-                        );
-                    }
-
-                    i += 4;
-                    break;
+                case 'n':
+                    readLiteral("null");
+                    return null;
 
                 default:
-                    throw new IllegalArgumentException(
-                            "Unsupported JSON escape sequence."
-                    );
+                    if (current == '-' || isDigit(current)) {
+                        return parseNumber();
+                    }
+
+                    throw error("Invalid JSON value.");
             }
         }
 
-        return result.toString();
+        private Map<String, Object> parseObject() {
+
+            Map<String, Object> result =
+                    new LinkedHashMap<>();
+
+            expect('{');
+            skipWhitespace();
+
+            if (consume('}')) {
+                return result;
+            }
+
+            while (true) {
+
+                skipWhitespace();
+
+                if (position >= input.length()
+                        || input.charAt(position) != '"') {
+                    throw error("Expected JSON object key.");
+                }
+
+                String key = parseString();
+
+                skipWhitespace();
+                expect(':');
+
+                Object value = parseValue();
+
+                result.put(key, value);
+
+                skipWhitespace();
+
+                if (consume('}')) {
+                    break;
+                }
+
+                expect(',');
+            }
+
+            return result;
+        }
+
+        private List<Object> parseArray() {
+
+            List<Object> result = new ArrayList<>();
+
+            expect('[');
+            skipWhitespace();
+
+            if (consume(']')) {
+                return result;
+            }
+
+            while (true) {
+
+                result.add(parseValue());
+
+                skipWhitespace();
+
+                if (consume(']')) {
+                    break;
+                }
+
+                expect(',');
+            }
+
+            return result;
+        }
+
+        private String parseString() {
+
+            expect('"');
+
+            StringBuilder result = new StringBuilder();
+
+            while (position < input.length()) {
+
+                char current = input.charAt(position++);
+
+                if (current == '"') {
+                    return result.toString();
+                }
+
+                if (current < 0x20) {
+                    throw error("Invalid control character in JSON string.");
+                }
+
+                if (current != '\\') {
+                    result.append(current);
+                    continue;
+                }
+
+                if (position >= input.length()) {
+                    throw error("Incomplete JSON escape sequence.");
+                }
+
+                char escaped = input.charAt(position++);
+
+                switch (escaped) {
+
+                    case '"':
+                        result.append('"');
+                        break;
+
+                    case '\\':
+                        result.append('\\');
+                        break;
+
+                    case '/':
+                        result.append('/');
+                        break;
+
+                    case 'b':
+                        result.append('\b');
+                        break;
+
+                    case 'f':
+                        result.append('\f');
+                        break;
+
+                    case 'n':
+                        result.append('\n');
+                        break;
+
+                    case 'r':
+                        result.append('\r');
+                        break;
+
+                    case 't':
+                        result.append('\t');
+                        break;
+
+                    case 'u':
+                        result.append(parseUnicode());
+                        break;
+
+                    default:
+                        throw error("Invalid JSON escape sequence.");
+                }
+            }
+
+            throw error("Unterminated JSON string.");
+        }
+
+        private char parseUnicode() {
+
+            if (position + 4 > input.length()) {
+                throw error("Incomplete Unicode escape.");
+            }
+
+            String hex = input.substring(
+                    position,
+                    position + 4
+            );
+
+            position += 4;
+
+            try {
+                return (char) Integer.parseInt(hex, 16);
+
+            } catch (NumberFormatException ex) {
+                throw error("Invalid Unicode escape.");
+            }
+        }
+
+        private Number parseNumber() {
+
+            int start = position;
+
+            consume('-');
+
+            if (consume('0')) {
+
+                if (position < input.length()
+                        && isDigit(input.charAt(position))) {
+                    throw error("Invalid JSON number.");
+                }
+
+            } else {
+
+                readDigits();
+            }
+
+            if (consume('.')) {
+                readDigits();
+            }
+
+            if (position < input.length()
+                    && (input.charAt(position) == 'e'
+                    || input.charAt(position) == 'E')) {
+
+                position++;
+
+                if (position < input.length()
+                        && (input.charAt(position) == '+'
+                        || input.charAt(position) == '-')) {
+                    position++;
+                }
+
+                readDigits();
+            }
+
+            String number = input.substring(start, position);
+
+            try {
+                return Double.valueOf(number);
+
+            } catch (NumberFormatException ex) {
+                throw error("Invalid JSON number.");
+            }
+        }
+
+        private void readDigits() {
+
+            int start = position;
+
+            while (position < input.length()
+                    && isDigit(input.charAt(position))) {
+                position++;
+            }
+
+            if (start == position) {
+                throw error("Expected a digit.");
+            }
+        }
+
+        private void readLiteral(String literal) {
+
+            if (!input.startsWith(literal, position)) {
+                throw error("Invalid JSON literal.");
+            }
+
+            position += literal.length();
+        }
+
+        private void skipWhitespace() {
+
+            while (position < input.length()) {
+
+                char current = input.charAt(position);
+
+                if (current == ' '
+                        || current == '\n'
+                        || current == '\r'
+                        || current == '\t') {
+
+                    position++;
+
+                } else {
+                    break;
+                }
+            }
+        }
+
+        private boolean consume(char expected) {
+
+            if (position < input.length()
+                    && input.charAt(position) == expected) {
+
+                position++;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void expect(char expected) {
+
+            if (!consume(expected)) {
+                throw error("Expected '" + expected + "'.");
+            }
+        }
+
+        private boolean isDigit(char value) {
+            return value >= '0' && value <= '9';
+        }
+
+        private IllegalArgumentException error(String message) {
+
+            return new IllegalArgumentException(
+                    message + " Position: " + position
+            );
+        }
     }
 }
-

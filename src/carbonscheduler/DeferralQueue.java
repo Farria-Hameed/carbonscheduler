@@ -12,8 +12,16 @@ import java.util.Set;
 
 /**
  * Holds deferred jobs ordered by their latest permitted start time.
+ *
+ * Jobs are released when:
+ * - Their best carbon-aware start is the current time.
+ * - Their latest permitted start time has been reached.
  */
 public class DeferralQueue {
+
+    // ---------------------------------------------------------
+    // RELEASE RESULT
+    // ---------------------------------------------------------
 
     public record Release(
             Job job,
@@ -22,6 +30,7 @@ public class DeferralQueue {
             boolean forced) {
 
         public Release {
+
             if (job == null) {
                 throw new IllegalArgumentException(
                         "Release job cannot be null."
@@ -42,14 +51,29 @@ public class DeferralQueue {
         }
     }
 
+    // ---------------------------------------------------------
+    // QUEUE STORAGE
+    // ---------------------------------------------------------
+
+    private static final Comparator<Job> JOB_ORDER =
+            Comparator.comparingInt(Job::latestStart)
+                    .thenComparingInt(Job::id);
+
     private final PriorityQueue<Job> byLatestStart =
-            new PriorityQueue<>(
-                    Comparator.comparingInt(Job::latestStart)
-                            .thenComparingInt(Job::id)
-            );
+            new PriorityQueue<>(JOB_ORDER);
 
-    private final Set<Integer> jobIds = new HashSet<>();
+    private final Set<Integer> jobIds =
+            new HashSet<>();
 
+    // ---------------------------------------------------------
+    // ADD JOB
+    // ---------------------------------------------------------
+
+    /**
+     * Adds a deferred job.
+     *
+     * Duplicate job IDs are not allowed.
+     */
     public void push(Job job) {
 
         if (job == null) {
@@ -67,15 +91,23 @@ public class DeferralQueue {
         byLatestStart.add(job);
     }
 
+    // ---------------------------------------------------------
+    // QUEUE SIZE
+    // ---------------------------------------------------------
+
     public int size() {
         return byLatestStart.size();
     }
 
+    // ---------------------------------------------------------
+    // RELEASE READY JOBS
+    // ---------------------------------------------------------
+
     /**
      * Releases jobs whose best carbon-aware start is now.
      *
-     * At the latest permitted start, a job is forced to start
-     * if a valid carbon-aware candidate exists.
+     * At or after the latest permitted start, a job is
+     * forced to start if a valid candidate exists.
      *
      * Jobs without valid forecast data remain queued.
      */
@@ -98,47 +130,81 @@ public class DeferralQueue {
 
         List<Release> released = new ArrayList<>();
 
-        if (nodes.isEmpty()) {
+        if (nodes.isEmpty() || byLatestStart.isEmpty()) {
             return released;
         }
 
-        PriorityQueue<Job> ordered =
-                new PriorityQueue<>(byLatestStart);
+        // Create a snapshot so the original queue is not
+        // modified while jobs are being evaluated.
+        List<Job> ordered = new ArrayList<>(
+                byLatestStart
+        );
 
-        while (!ordered.isEmpty()) {
+        // Preserve latest-start and job-ID ordering.
+        ordered.sort(JOB_ORDER);
 
-            Job job = ordered.poll();
+        Set<Integer> releasedIds = new HashSet<>();
 
+        // -----------------------------------------------------
+        // EVALUATE JOBS
+        // -----------------------------------------------------
+
+        for (Job job : ordered) {
+
+            // Job has not arrived yet.
             if (now < job.arrive()) {
                 continue;
             }
 
+            // Check whether the permitted start deadline
+            // has been reached or passed.
             boolean forced = now >= job.latestStart();
 
+            // When the deadline is reached, only the current
+            // time is considered as a possible start.
             int latest = forced
                     ? now
                     : job.latestStart();
 
             Candidate best = planner.plan(
-                    job, nodes, now, latest
+                    job,
+                    nodes,
+                    now,
+                    latest
             );
 
+            // No valid forecast candidate is available.
+            // Keep the job in the queue.
             if (best == null) {
                 continue;
             }
 
+            // Release immediately if the best start is now,
+            // or force the job when its deadline is reached.
             if (forced || best.start() == now) {
 
                 released.add(new Release(
                         job,
                         best.node(),
-                        now,
+                        best.start(),
                         forced
                 ));
 
-                byLatestStart.remove(job);
-                jobIds.remove(job.id());
+                releasedIds.add(job.id());
             }
+        }
+
+        // -----------------------------------------------------
+        // REMOVE RELEASED JOBS
+        // -----------------------------------------------------
+
+        if (!releasedIds.isEmpty()) {
+
+            byLatestStart.removeIf(
+                    job -> releasedIds.contains(job.id())
+            );
+
+            jobIds.removeAll(releasedIds);
         }
 
         return released;

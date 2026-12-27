@@ -6,31 +6,51 @@ import carbonscheduler.Model.*;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.PriorityQueue;
 
 /**
  * Spatio-temporal carbon-aware planner.
- * Uses a Min-Heap to select the lowest-emission candidate.
+ *
+ * Selects the lowest-emission candidate across
+ * available nodes and permitted execution times.
+ *
+ * Uses single-pass minimum selection to avoid
+ * storing every candidate in a PriorityQueue.
  */
 public class Planner {
 
     private final DSU groups;
     private final Map<String, IntervalTree> treeByRoot;
 
-    public Planner(DSU groups, Map<String, IntervalTree> treeByRoot) {
+    // ---------------------------------------------------------
+    // CONSTRUCTOR
+    // ---------------------------------------------------------
+
+    public Planner(
+            DSU groups,
+            Map<String, IntervalTree> treeByRoot) {
+
         this.groups = Objects.requireNonNull(
-                groups, "DSU groups cannot be null."
+                groups,
+                "DSU groups cannot be null."
         );
 
         this.treeByRoot = Map.copyOf(
                 Objects.requireNonNull(
-                        treeByRoot, "Interval tree map cannot be null."
+                        treeByRoot,
+                        "Interval tree map cannot be null."
                 )
         );
     }
 
+    // ---------------------------------------------------------
+    // EMISSIONS CALCULATION
+    // ---------------------------------------------------------
+
     /**
      * Estimates emissions in grams of CO2.
+     *
+     * Formula:
+     * kW x power factor x runtime x carbon intensity
      */
     public static double emissions(
             double kw,
@@ -41,37 +61,65 @@ public class Planner {
         if (!Double.isFinite(kw) || kw <= 0
                 || !Double.isFinite(factor) || factor <= 0
                 || runHours <= 0
-                || !Double.isFinite(intensity) || intensity < 0) {
+                || !Double.isFinite(intensity)
+                || intensity < 0) {
 
             return Double.NaN;
         }
 
-        double result = kw * factor * runHours * intensity;
+        double result =
+                kw * factor * runHours * intensity;
 
         return Double.isFinite(result) && result >= 0
                 ? result
                 : Double.NaN;
     }
 
-    /**
-     * Returns the mean carbon intensity for the complete execution window.
-     * Returns NaN when forecast coverage is incomplete.
-     */
-    public double meanIntensity(SimNode node, int start, int runHours) {
+    // ---------------------------------------------------------
+    // MEAN CARBON INTENSITY
+    // ---------------------------------------------------------
 
-        if (node == null || start < 0 || runHours <= 0) {
+    /**
+     * Returns the mean carbon intensity for the complete
+     * execution window on the specified node.
+     *
+     * Returns NaN if the node has no valid forecast mapping
+     * or forecast coverage is incomplete.
+     */
+    public double meanIntensity(
+            SimNode node,
+            int start,
+            int runHours) {
+
+        if (node == null
+                || node.name() == null
+                || node.name().isBlank()
+                || start < 0
+                || runHours <= 0) {
+
             return Double.NaN;
         }
 
         final int end;
 
         try {
-            end = Math.addExact(start, runHours);
+            end = Math.addExact(
+                    start,
+                    runHours
+            );
+
         } catch (ArithmeticException ex) {
             return Double.NaN;
         }
 
-        String root = groups.find(node.name());
+        // Do not automatically create an unknown DSU node.
+        if (!groups.contains(node.name())) {
+            return Double.NaN;
+        }
+
+        String root = groups.findExisting(
+                node.name()
+        );
 
         IntervalTree tree = treeByRoot.get(root);
 
@@ -79,20 +127,33 @@ public class Planner {
             return Double.NaN;
         }
 
-        return tree.meanIntensity(start, end);
+        return tree.meanIntensity(
+                start,
+                end
+        );
     }
 
+    // ---------------------------------------------------------
+    // PROJECTED EMISSIONS
+    // ---------------------------------------------------------
+
     /**
-     * Calculates projected emissions for one node and start time.
+     * Calculates projected emissions for one node
+     * and one possible execution start time.
      */
-    public double projected(Job job, SimNode node, int start) {
+    public double projected(
+            Job job,
+            SimNode node,
+            int start) {
 
         if (job == null || node == null) {
             return Double.NaN;
         }
 
         double intensity = meanIntensity(
-                node, start, job.runHours()
+                node,
+                start,
+                job.runHours()
         );
 
         if (!Double.isFinite(intensity)) {
@@ -107,11 +168,20 @@ public class Planner {
         );
     }
 
+    // ---------------------------------------------------------
+    // BEST CANDIDATE PLANNING
+    // ---------------------------------------------------------
+
     /**
-     * Finds the lowest-emission candidate using a Min-Heap.
+     * Finds the lowest-emission candidate.
      *
-     * The execution must start between from and to, inclusive.
+     * Execution may start anywhere between from and to,
+     * inclusive.
+     *
      * Returns null if no valid candidate exists.
+     *
+     * Memory usage is constant with respect to the
+     * number of candidate combinations.
      */
     public Candidate plan(
             Job job,
@@ -119,12 +189,16 @@ public class Planner {
             int from,
             int to) {
 
-        if (job == null || nodes == null || nodes.isEmpty()
-                || from < 0 || to < from) {
+        if (job == null
+                || nodes == null
+                || nodes.isEmpty()
+                || from < 0
+                || to < from) {
+
             return null;
         }
 
-        PriorityQueue<Candidate> heap = new PriorityQueue<>();
+        Candidate bestCandidate = null;
 
         for (SimNode node : nodes) {
 
@@ -135,25 +209,36 @@ public class Planner {
             for (int start = from; ; start++) {
 
                 double projectedEmissions = projected(
-                        job, node, start
+                        job,
+                        node,
+                        start
                 );
 
                 if (Double.isFinite(projectedEmissions)
                         && projectedEmissions >= 0) {
 
-                    heap.add(new Candidate(
+                    Candidate candidate = new Candidate(
                             node.name(),
                             start,
                             projectedEmissions
-                    ));
+                    );
+
+                    // Use Candidate's existing natural ordering
+                    // to preserve the previous priority comparison.
+                    if (bestCandidate == null
+                            || candidate.compareTo(bestCandidate) < 0) {
+
+                        bestCandidate = candidate;
+                    }
                 }
 
+                // Avoid integer overflow when to == Integer.MAX_VALUE.
                 if (start == to) {
                     break;
                 }
             }
         }
 
-        return heap.poll();
+        return bestCandidate;
     }
 }

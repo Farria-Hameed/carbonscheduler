@@ -18,21 +18,22 @@ public class WattTimeProvider implements CarbonProvider {
             "https://api.watttime.org";
 
     /**
-     * Conversion factor, assuming source values are in lbs/MWh.
-     *
-     * 1 lbs/MWh = 0.453592 g/kWh
+     * Conversion factor:
+     * 1 lbs/MWh = 0.453592 gCO2/kWh.
      */
     private static final double LBS_PER_MWH_TO_G_PER_KWH =
             0.453592;
 
+    /**
+     * Refresh the token before its expected expiry.
+     */
     private static final long TOKEN_REFRESH_INTERVAL =
-            25 * 60 * 1_000_000_000L;
+            25L * 60L * 1_000_000_000L;
 
     private final String user;
     private final String pass;
 
     private String cachedToken;
-
     private long tokenCreatedAt;
 
     public WattTimeProvider(String user, String pass) {
@@ -59,11 +60,11 @@ public class WattTimeProvider implements CarbonProvider {
     }
 
     /**
-     * Returns a cached access token when it is still valid.
-     * Otherwise, authenticates again.
+     * Returns a cached token if it is still within
+     * the configured refresh interval.
      *
-     * Uses monotonic time to avoid system-clock changes
-     * affecting token expiry calculations.
+     * Synchronization prevents multiple simultaneous
+     * authentication requests from this provider instance.
      */
     private synchronized String token() throws Exception {
 
@@ -72,40 +73,42 @@ public class WattTimeProvider implements CarbonProvider {
         boolean expired = cachedToken == null
                 || now - tokenCreatedAt >= TOKEN_REFRESH_INTERVAL;
 
-        if (expired) {
-
-            String credentials = user + ":" + pass;
-
-            String basic = Base64.getEncoder().encodeToString(
-                    credentials.getBytes(StandardCharsets.UTF_8)
-            );
-
-            String json = HttpUtil.get(
-                    BASE + "/login",
-                    Map.of(
-                            "Authorization",
-                            "Basic " + basic
-                    )
-            );
-
-            String newToken = HttpUtil.extractString(
-                    json,
-                    "token"
-            );
-
-            if (newToken == null || newToken.isBlank()) {
-
-                cachedToken = null;
-
-                throw new RuntimeException(
-                        "WattTime authentication failed: "
-                        + "no valid access token was returned."
-                );
-            }
-
-            cachedToken = newToken;
-            tokenCreatedAt = System.nanoTime();
+        if (!expired) {
+            return cachedToken;
         }
+
+        // Do not continue using an expired cached token
+        // if the next authentication attempt fails.
+        cachedToken = null;
+
+        String credentials = user + ":" + pass;
+
+        String basic = Base64.getEncoder().encodeToString(
+                credentials.getBytes(StandardCharsets.UTF_8)
+        );
+
+        String json = HttpUtil.get(
+                BASE + "/login",
+                Map.of(
+                        "Authorization",
+                        "Basic " + basic
+                )
+        );
+
+        String newToken = HttpUtil.extractString(
+                json,
+                "token"
+        );
+
+        if (newToken == null || newToken.isBlank()) {
+            throw new RuntimeException(
+                    "WattTime authentication failed: "
+                    + "no valid access token was returned."
+            );
+        }
+
+        cachedToken = newToken.trim();
+        tokenCreatedAt = System.nanoTime();
 
         return cachedToken;
     }
@@ -123,9 +126,9 @@ public class WattTimeProvider implements CarbonProvider {
 
         String url = BASE
                 + "/v3/region-from-loc?latitude="
-                + latitude
+                + Double.toString(latitude)
                 + "&longitude="
-                + longitude
+                + Double.toString(longitude)
                 + "&signal_type=co2_moer";
 
         String json = HttpUtil.get(
@@ -142,7 +145,6 @@ public class WattTimeProvider implements CarbonProvider {
         );
 
         if (region == null || region.isBlank()) {
-
             throw new RuntimeException(
                     "WattTime did not return a valid region code."
             );
@@ -156,6 +158,9 @@ public class WattTimeProvider implements CarbonProvider {
      *
      * Expected source unit: lbs/MWh.
      * Converted unit: gCO2/kWh.
+     *
+     * The hours parameter controls the number of hourly
+     * values returned by HttpUtil.toHourly().
      */
     @Override
     public double[] hourlyForecast(
@@ -170,9 +175,11 @@ public class WattTimeProvider implements CarbonProvider {
             );
         }
 
+        String cleanRegion = region.trim();
+
         String url = BASE
                 + "/v3/forecast?region="
-                + HttpUtil.enc(region.trim())
+                + HttpUtil.enc(cleanRegion)
                 + "&signal_type=co2_moer";
 
         String json = HttpUtil.get(
@@ -190,28 +197,44 @@ public class WattTimeProvider implements CarbonProvider {
         );
 
         if (points.isEmpty()) {
-
             throw new RuntimeException(
                     "WattTime returned no usable forecast points "
-                    + "for region: " + region
+                    + "for region: " + cleanRegion
             );
         }
 
-        // Convert source values from lbs/MWh to gCO2/kWh.
-        List<Object[]> convertedPoints = new ArrayList<>();
+        List<Object[]> convertedPoints =
+                new ArrayList<>(points.size());
 
         for (Object[] point : points) {
 
-            double sourceValue = (Double) point[1];
+            if (point == null || point.length < 2) {
+                continue;
+            }
+
+            if (!(point[1] instanceof Number number)) {
+                continue;
+            }
+
+            double sourceValue = number.doubleValue();
+
+            if (!Double.isFinite(sourceValue)
+                    || sourceValue < 0) {
+
+                throw new RuntimeException(
+                        "WattTime returned a negative or invalid "
+                        + "MOER value for region: " + cleanRegion
+                );
+            }
 
             double converted = sourceValue
                     * LBS_PER_MWH_TO_G_PER_KWH;
 
-            if (!Double.isFinite(converted) || converted < 0) {
-
+            if (!Double.isFinite(converted)) {
                 throw new RuntimeException(
-                        "WattTime returned a negative or invalid "
-                        + "MOER value for region: " + region
+                        "WattTime MOER conversion produced "
+                        + "an invalid value for region: "
+                        + cleanRegion
                 );
             }
 
@@ -219,6 +242,13 @@ public class WattTimeProvider implements CarbonProvider {
                 point[0],
                 converted
             });
+        }
+
+        if (convertedPoints.isEmpty()) {
+            throw new RuntimeException(
+                    "WattTime forecast contained no valid "
+                    + "numeric values for region: " + cleanRegion
+            );
         }
 
         return HttpUtil.toHourly(

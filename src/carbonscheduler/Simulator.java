@@ -95,7 +95,10 @@ public class Simulator {
     }
 
     /**
-     * Runs the round-robin baseline and carbon-aware simulation.
+     * Runs a round-robin baseline and a carbon-aware simulation.
+     *
+     * The round-robin baseline is a project comparison strategy.
+     * It is not the Kubernetes default scheduler.
      */
     public static Result run(
             Map<String, double[]> trace,
@@ -115,7 +118,7 @@ public class Simulator {
         Random rnd = new Random(seed);
 
         Result result = new Result();
-        result.trace.putAll(copyTrace(safeTrace));
+        result.trace.putAll(safeTrace);
 
         // -------------------------------------------------
         // 1. Create nodes and DSU zone groups
@@ -229,7 +232,7 @@ public class Simulator {
         }
 
         // -------------------------------------------------
-        // 4. Round-Robin baseline
+        // 4. Round-Robin comparison baseline
         // -------------------------------------------------
 
         Map<Integer, Baseline> baseline = new HashMap<>();
@@ -257,8 +260,15 @@ public class Simulator {
             );
 
             if (Double.isFinite(emissions)) {
+
                 defaultTotal += emissions;
+
+                if (!Double.isFinite(defaultTotal)) {
+                    baselineComplete = false;
+                }
+
             } else {
+
                 baselineComplete = false;
 
                 result.warnings.add(
@@ -310,10 +320,6 @@ public class Simulator {
                 );
 
                 if (best == null) {
-
-                    // No valid forecast candidate.
-                    // Use baseline placement without inventing
-                    // a carbon estimate.
 
                     placeBaselineFallback(
                             result,
@@ -401,8 +407,15 @@ public class Simulator {
         for (Row row : result.rows) {
 
             if (Double.isFinite(row.carE())) {
+
                 carbonTotal += row.carE();
+
+                if (!Double.isFinite(carbonTotal)) {
+                    carbonComplete = false;
+                }
+
             } else {
+
                 carbonComplete = false;
             }
 
@@ -468,11 +481,11 @@ public class Simulator {
 
         Baseline baselinePlacement = baseline.get(job.id());
 
-        double baselineIntensity = planner.meanIntensity(
-                byName.get(baselinePlacement.node()),
-                job.arrive(),
-                job.runHours()
-        );
+        if (baselinePlacement == null) {
+            throw new IllegalStateException(
+                    "Baseline placement missing for job " + job.id()
+            );
+        }
 
         double selectedIntensity = planner.meanIntensity(
                 node,
@@ -495,8 +508,8 @@ public class Simulator {
 
             reason = String.format(
                     Locale.ROOT,
-                    "Forced at latest start h+%d on %s",
-                    start,
+                    "Forced at latest start after %d h on %s",
+                    start - job.arrive(),
                     nodeName
             );
 
@@ -647,6 +660,7 @@ public class Simulator {
         Map<String, double[]> copy = new LinkedHashMap<>();
 
         for (Map.Entry<String, double[]> entry : source.entrySet()) {
+
             copy.put(
                     entry.getKey(),
                     entry.getValue().clone()
